@@ -1,59 +1,50 @@
-from typing import List
-from fastapi import FastAPI,HTTPException,Depends
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import FastAPI, Depends, HTTPException, status
 from sqlalchemy.orm import Session
-from database import get_db,create_table
-import models,schema
+from typing import List
+import models, database, schemas, services
 
-app=FastAPI()
+app = FastAPI()
+models.Base.metadata.create_all(bind=database.engine)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
-    allow_methods=['*']
-)
+@app.post("/signup")
+def signup(user: schemas.UserAuth, db: Session = Depends(database.get_db)):
+    user_exists = db.query(models.User).filter(models.User.username == user.username).first()
+    if user_exists:
+        raise HTTPException(status_code=400, detail="User exists")
+        
+    h_password = services.hash_password(user.password)
 
-create_table()
-
-@app.get('/movie',response_model=List[schema.movie_show])
-def get_all(db:Session=Depends(get_db)):
-    movie_data=db.query(models.Movie).all()
-    #print(movie_data[0].id)
-    return movie_data
-
-@app.post('/movie')
-def create_new(mov:schema.movie_create,db:Session=Depends(get_db)):
-    new_mov=models.Movie(**mov.model_dump())
-    db.add(new_mov)
+    new_user = models.User(
+        username=user.username, 
+        hashed_password=h_password, 
+        role=user.role
+    )
+    db.add(new_user)
     db.commit()
-    db.refresh(new_mov)
-    return new_mov
+    return {"status": "created"}
 
+@app.post("/login")
+def login(user: schemas.UserAuth, db: Session = Depends(database.get_db)):
+    db_user = db.query(models.User).filter(models.User.username == user.username).first()
+    if not db_user or not services.verify_password(user.password, db_user.hashed_password):
+        raise HTTPException(status_code=401, detail="bad credentials")
+    
+    token = services.create_access_token(data={"sub": db_user.username, "role": db_user.role})
+    return {"access_token": token, "token_type": "bearer"}
 
-@app.get('/movie/{m_id}')
-def get_movie(m_id:int,db:Session=Depends(get_db)):
-    return db.query(models.Movie).filter(models.Movie.id==m_id).first()
+@app.get("/movies", response_model=List[schemas.MovieShow])
+def get_movies(db: Session = Depends(database.get_db), current_user: dict = Depends(services.get_current_user)):
+    return db.query(models.Movie).all()
 
-
-
-@app.put('/movie/{m_id}')
-def update(m_id:int,mov:schema.movie_create,db:Session=Depends(get_db)):
-    data=db.query(models.Movie).filter(models.Movie.id==m_id).first()
-    if data:
-        for key,val in mov.model_dump().items():
-            setattr(data,key,val)
-        db.commit()
-        db.refresh(data)
-    return data
-
-
-
-@app.delete('/movie/{m_id}')
-def delete(m_id:int , db:Session=Depends(get_db)):
-    data=db.query(models.Movie).filter(models.Movie.id==m_id).first()
-    if data:
-        db.delete(data)
-        db.commit()
-    return data
-
-
+@app.delete("/movies/{movie_id}")
+def delete_movie(movie_id: int, db: Session = Depends(database.get_db), current_user: dict = Depends(services.get_current_user)):
+    if current_user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admins only")
+    
+    db_movie = db.query(models.Movie).filter(models.Movie.id == movie_id).first()
+    if not db_movie:
+        raise HTTPException(status_code=404, detail="Movie not found")
+        
+    db.delete(db_movie)
+    db.commit()
+    return {"status": "deleted"}

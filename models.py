@@ -10,3 +10,9 @@ class Movie(Base):
     rating=Column(Float)
     year=Column(Integer)
 
+class User(Base):
+    __tablename__ = "Users"
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String, unique=True, index=True)
+    hashed_password = Column(String)
+    role = Column(String, default="user")
